@@ -1,36 +1,19 @@
 #![cfg(test)]
 
 use super::*;
+use crate::events::*;
+use mergefi_test_utils::{assert_event, create_token, native_wasm_hash, Actors};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
-    token, vec, Address, Env, Event,
+    testutils::{Address as _, Ledger as _},
+    vec, Address, Env,
 };
 
-fn assert_event<T: Event>(env: &Env, contract_id: &Address, event: T) {
-    assert!(env
-        .events()
-        .all()
-        .events()
-        .contains(&event.to_xdr(env, contract_id)));
-}
-
-fn create_token<'a>(
-    env: &Env,
-    admin: &Address,
-) -> (Address, token::StellarAssetClient<'a>, token::Client<'a>) {
-    let sac = env.register_stellar_asset_contract_v2(admin.clone());
-    let address = sac.address();
-    (
-        address.clone(),
-        token::StellarAssetClient::new(env, &address),
-        token::Client::new(env, &address),
-    )
-}
-
 fn setup(env: &Env) -> (Address, Address, MaintenancePoolContractClient<'_>) {
-    let admin = Address::generate(env);
-    let oracle = Address::generate(env);
-    let treasury = Address::generate(env);
+    let Actors {
+        admin,
+        oracle,
+        treasury,
+    } = Actors::generate(env);
     let contract_id = env.register(MaintenancePoolContract, ());
     let client = MaintenancePoolContractClient::new(env, &contract_id);
     client.initialize(&admin, &oracle, &treasury, &1_000u32, &None); // 10% fee
@@ -293,7 +276,11 @@ fn test_withdraw_deducts_fee_and_balance() {
     client.deposit(&2u64, &sponsor, &token_addr, &10_000_000_000i128);
 
     let maintainer = Address::generate(&env);
-    client.withdraw(&2u64, &vec![&env, (maintainer.clone(), 10_000u32)], &200_0000000i128);
+    client.withdraw(
+        &2u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &200_0000000i128,
+    );
 
     // 10% fee -> 20_0000000 to treasury, 180_0000000 to maintainer.
     assert_eq!(token_client.balance(&maintainer), 180_0000000i128);
@@ -322,7 +309,11 @@ fn test_withdraw_with_zero_fee_pays_full_amount() {
     client.deposit(&2u64, &sponsor, &token_addr, &10_000_000_000i128);
 
     let maintainer = Address::generate(&env);
-    client.withdraw(&2u64, &vec![&env, (maintainer.clone(), 10_000u32)], &200_0000000i128);
+    client.withdraw(
+        &2u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &200_0000000i128,
+    );
 
     assert_eq!(token_client.balance(&maintainer), 200_0000000i128);
     assert_eq!(token_client.balance(&treasury), 0i128);
@@ -549,7 +540,11 @@ fn test_interleaved_deposit_withdraw_consistency() {
         assert_eq!(pool.balance, total_deposited - total_withdrawn);
 
         if withdraw_amt > 0 {
-            client.withdraw(&8u64, &vec![&env, (maintainer.clone(), 10_000u32)], &withdraw_amt);
+            client.withdraw(
+                &8u64,
+                &vec![&env, (maintainer.clone(), 10_000u32)],
+                &withdraw_amt,
+            );
             total_withdrawn += withdraw_amt;
 
             let pool = client.get_pool(&8u64);
@@ -717,7 +712,11 @@ fn test_sweep_cannot_remove_owed_balances() {
 
     // Withdrawal should still work for the full pool balance
     let maintainer_balance_before = token_client.balance(&maintainer);
-    client.withdraw(&1u64, &vec![&env, (maintainer.clone(), 10_000u32)], &100_0000000i128); // 10% fee = 10, payout = 90
+    client.withdraw(
+        &1u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &100_0000000i128,
+    ); // 10% fee = 10, payout = 90
     let maintainer_balance_after = token_client.balance(&maintainer);
 
     // Maintainer should receive (100 - 10% fee) = 90
@@ -1050,7 +1049,10 @@ fn test_existing_sponsor_can_top_up_when_at_max_deposits_cap() {
     client.deposit(&15u64, &first_sponsor, &token_addr, &200i128);
     assert_eq!(client.get_pool(&15u64).deposit_count, crate::MAX_DEPOSITS);
     assert_eq!(client.get_deposit(&15u64, &0u32).amount, 300i128);
-    assert_eq!(client.get_pool(&15u64).balance, 100i128 + 49 * 10i128 + 200i128);
+    assert_eq!(
+        client.get_pool(&15u64).balance,
+        100i128 + 49 * 10i128 + 200i128
+    );
 }
 
 #[test]
@@ -1082,14 +1084,6 @@ fn test_deposit_aggregates_multiple_deposits_from_same_sponsor() {
 }
 
 // ─── upgrade (issue #246) ────────────────────────────────────────────────────
-
-/// Hash of the empty Wasm the test host installs as the executable for every
-/// natively-registered contract. Upgrading to it keeps the native
-/// implementation dispatchable, so post-upgrade behaviour can be asserted
-/// without shipping a compiled .wasm fixture.
-fn native_wasm_hash(env: &Env) -> BytesN<32> {
-    env.crypto().sha256(&soroban_sdk::Bytes::new(env)).into()
-}
 
 #[test]
 fn test_upgrade_requires_admin_auth() {
@@ -1157,10 +1151,7 @@ fn test_migrate_requires_admin_and_matching_source_version() {
 
     // Wrong from_version (0 ≠ stored 1): must be rejected.
     env.mock_all_auths();
-    assert_eq!(
-        client.try_migrate(&0u32),
-        Err(Ok(Error::InvalidVersion))
-    );
+    assert_eq!(client.try_migrate(&0u32), Err(Ok(Error::InvalidVersion)));
 }
 
 #[test]
@@ -1219,7 +1210,11 @@ fn test_upgrade_preserves_pool_with_multiple_deposits() {
     assert_eq!(client.get_deposit(&246u64, &3u32).sponsor, late_sponsor);
 
     let maintainer = Address::generate(&env);
-    client.withdraw(&246u64, &vec![&env, (maintainer.clone(), 10_000u32)], &1_000i128);
+    client.withdraw(
+        &246u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &1_000i128,
+    );
     let pool_after = client.get_pool(&246u64);
     assert_eq!(pool_after.balance, 5_500i128);
     assert_eq!(pool_after.total_withdrawn, 1_000i128);
@@ -1259,7 +1254,11 @@ fn test_set_oracle_rotates_oracle_used_by_withdraw() {
     client.deposit(&7u64, &sponsor, &token_addr, &100_0000000i128);
 
     let maintainer = Address::generate(&env);
-    client.withdraw(&7u64, &vec![&env, (maintainer.clone(), 10_000u32)], &50_0000000i128);
+    client.withdraw(
+        &7u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &50_0000000i128,
+    );
 
     // withdraw now requires the rotated oracle's authorization, not the old one's.
     let auths = env.auths();
@@ -1297,7 +1296,11 @@ fn test_set_treasury_updates_fee_recipient() {
     client.deposit(&253u64, &sponsor, &token_addr, &10_000_000_000i128);
 
     let maintainer = Address::generate(&env);
-    client.withdraw(&253u64, &vec![&env, (maintainer.clone(), 10_000u32)], &200_0000000i128);
+    client.withdraw(
+        &253u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &200_0000000i128,
+    );
 
     // 10% fee lands on the new treasury, none on the old one.
     assert_eq!(token_client.balance(&new_treasury), 20_0000000i128);
@@ -1369,7 +1372,10 @@ fn test_reclaim_deposit_requires_sponsor_auth() {
     // Strip all auths — the call must be rejected without the sponsor's signature.
     env.set_auths(&[]);
     let err = client.try_reclaim_deposit(&303u64, &0u32, &sponsor);
-    assert!(err.is_err(), "reclaim_deposit must require the sponsor's own authorization");
+    assert!(
+        err.is_err(),
+        "reclaim_deposit must require the sponsor's own authorization"
+    );
 }
 
 // ── Regression #479: reclaim_deposit second call ─────────────────────────────
@@ -1760,19 +1766,31 @@ fn test_withdraw_rejects_invalid_split() {
 
     // bps sum below 10000
     let under = vec![&env, (a.clone(), 5_000u32), (b.clone(), 4_999u32)];
-    assert_eq!(client.try_withdraw(&836u64, &under, &amount), Err(Ok(Error::InvalidSplit)));
+    assert_eq!(
+        client.try_withdraw(&836u64, &under, &amount),
+        Err(Ok(Error::InvalidSplit))
+    );
 
     // bps sum above 10000
     let over = vec![&env, (a.clone(), 5_000u32), (b.clone(), 5_001u32)];
-    assert_eq!(client.try_withdraw(&836u64, &over, &amount), Err(Ok(Error::InvalidSplit)));
+    assert_eq!(
+        client.try_withdraw(&836u64, &over, &amount),
+        Err(Ok(Error::InvalidSplit))
+    );
 
     // empty recipient list
     let empty: soroban_sdk::Vec<(Address, u32)> = vec![&env];
-    assert_eq!(client.try_withdraw(&836u64, &empty, &amount), Err(Ok(Error::InvalidSplit)));
+    assert_eq!(
+        client.try_withdraw(&836u64, &empty, &amount),
+        Err(Ok(Error::InvalidSplit))
+    );
 
     // duplicate recipient address
     let dup = vec![&env, (a.clone(), 5_000u32), (a.clone(), 5_000u32)];
-    assert_eq!(client.try_withdraw(&836u64, &dup, &amount), Err(Ok(Error::InvalidSplit)));
+    assert_eq!(
+        client.try_withdraw(&836u64, &dup, &amount),
+        Err(Ok(Error::InvalidSplit))
+    );
 
     // Rejected withdrawals leave the pool and recipients untouched.
     let pool = client.get_pool(&836u64);
@@ -1780,4 +1798,17 @@ fn test_withdraw_rejects_invalid_split() {
     assert_eq!(pool.total_withdrawn, 0);
     assert_eq!(token_client.balance(&a), 0);
     assert_eq!(token_client.balance(&b), 0);
+}
+
+// #1028: set_treasury must reject the contract's own address, the same way
+// initialize does, via mergefi_common::reject_self_address.
+#[test]
+fn test_set_treasury_rejects_contract_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, treasury, client) = setup(&env);
+
+    let err = client.try_set_treasury(&client.address);
+    assert_eq!(err, Err(Ok(Error::InvalidTreasury)));
+    assert_eq!(client.get_treasury(), treasury);
 }

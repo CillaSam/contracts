@@ -14,6 +14,7 @@ soroban-sdk = { workspace = true }
 mergefi-common = { path = "../common" }
 
 [dev-dependencies]
+mergefi-test-utils = { path = "../test-utils" }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 
 [features]

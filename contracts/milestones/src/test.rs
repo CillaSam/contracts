@@ -4,51 +4,11 @@ extern crate std;
 
 use super::*;
 use mergefi_common::{MAX_SPONSORS, MAX_SPONSORS_LIMIT};
+use mergefi_test_utils::{assert_event, assert_host_auth_error, create_token, Actors};
 use soroban_sdk::{
-    testutils::{Address as _, Events as _, Ledger as _},
-    token, vec, Address, Env, Event,
+    testutils::{Address as _, Ledger as _},
+    vec, Address, Env,
 };
-
-/// Runs `f` and asserts it panics with the host's `Auth/InvalidAction` error.
-/// The typed `try_*` client methods collapse host errors into
-/// `InvokeError::Abort`, so catching the panic is the only way to assert the
-/// specific authorization error code.
-fn assert_host_auth_error(f: impl FnOnce()) {
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .expect_err("expected the call to fail authorization");
-    let message = if let Some(s) = err.downcast_ref::<&str>() {
-        *s
-    } else if let Some(s) = err.downcast_ref::<std::string::String>() {
-        s.as_str()
-    } else {
-        panic!("authorization panic payload was not a string");
-    };
-    assert!(
-        message.contains("Error(Auth, InvalidAction)"),
-        "expected host auth error, got: {message}"
-    );
-}
-
-fn assert_event<T: Event>(env: &Env, contract_id: &Address, event: T) {
-    assert!(env
-        .events()
-        .all()
-        .events()
-        .contains(&event.to_xdr(env, contract_id)));
-}
-
-fn create_token<'a>(
-    env: &Env,
-    admin: &Address,
-) -> (Address, token::StellarAssetClient<'a>, token::Client<'a>) {
-    let sac = env.register_stellar_asset_contract_v2(admin.clone());
-    let address = sac.address();
-    (
-        address.clone(),
-        token::StellarAssetClient::new(env, &address),
-        token::Client::new(env, &address),
-    )
-}
 
 #[test]
 fn test_migrate_requires_admin_and_matching_source_version() {
@@ -60,16 +20,15 @@ fn test_migrate_requires_admin_and_matching_source_version() {
     assert!(client.try_migrate(&1u32).is_err());
 
     env.mock_all_auths();
-    assert_eq!(
-        client.try_migrate(&0u32),
-        Err(Ok(Error::InvalidVersion))
-    );
+    assert_eq!(client.try_migrate(&0u32), Err(Ok(Error::InvalidVersion)));
 }
 
 fn setup(env: &Env) -> (Address, Address, MilestonesContractClient<'_>) {
-    let admin = Address::generate(env);
-    let oracle = Address::generate(env);
-    let treasury = Address::generate(env);
+    let Actors {
+        admin,
+        oracle,
+        treasury,
+    } = Actors::generate(env);
     let contract_id = env.register(MilestonesContract, ());
     let client = MilestonesContractClient::new(env, &contract_id);
     client.initialize(&admin, &oracle, &treasury, &500u32, &None, &None); // 5% fee, no recovery
@@ -160,11 +119,7 @@ fn test_milestone_lifecycle_and_admin_events() {
     );
     client.allocate(&443u64, &12u64, &1_000i128);
     let recipient = Address::generate(&env);
-    client.release_issue(
-        &443u64,
-        &12u64,
-        &vec![&env, (recipient.clone(), 10_000u32)],
-    );
+    client.release_issue(&443u64, &12u64, &vec![&env, (recipient.clone(), 10_000u32)]);
     assert_event(
         &env,
         &contract_id,
@@ -284,7 +239,6 @@ fn test_milestone_lifecycle_and_admin_events() {
             admin: recovered_admin.clone(),
         },
     );
-
 }
 
 #[test]
@@ -693,7 +647,13 @@ fn test_create_milestone_accepts_targeted_sponsor_auth() {
     let milestone_id = 60u64;
     let amount = 1_000i128;
     let deadline = 1_000u64;
-    let params = (milestone_id, sponsor.clone(), token_addr.clone(), amount, deadline);
+    let params = (
+        milestone_id,
+        sponsor.clone(),
+        token_addr.clone(),
+        amount,
+        deadline,
+    );
     let transfer_params = (sponsor.clone(), client.address.clone(), amount);
 
     // Only the sponsor's authorization is mocked for this call (including the
@@ -734,7 +694,13 @@ fn test_create_milestone_rejects_non_sponsor_auth() {
     let milestone_id = 61u64;
     let amount = 1_000i128;
     let deadline = 1_000u64;
-    let params = (milestone_id, sponsor.clone(), token_addr.clone(), amount, deadline);
+    let params = (
+        milestone_id,
+        sponsor.clone(),
+        token_addr.clone(),
+        amount,
+        deadline,
+    );
     let transfer_params = (sponsor.clone(), client.address.clone(), amount);
 
     // Mock a non-sponsor address as the signer: the sponsor's `require_auth`
@@ -795,28 +761,28 @@ fn test_deallocate_allowed_while_paused_for_sponsor_protection() {
     let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &10_000i128);
-    
+
     // Create milestone and allocate funds to an issue
     client.create_milestone(&95u64, &sponsor, &token_addr, &10_000i128, &1_000u64);
     client.allocate(&95u64, &950u64, &6_000i128);
-    
+
     let milestone = client.get_milestone(&95u64);
     assert_eq!(milestone.total_budget, 10_000i128);
-    assert_eq!(milestone.remaining_budget, 4_000i128);  // 10000 - 6000 allocated
+    assert_eq!(milestone.remaining_budget, 4_000i128); // 10000 - 6000 allocated
 
     // Contract is paused due to emergency
     client.pause();
-    
+
     // Sponsor wants to recover funds during pause. Deallocate must work
     // to move allocated funds back to remaining_budget.
     client.deallocate(&95u64, &950u64);
-    
+
     let milestone = client.get_milestone(&95u64);
-    assert_eq!(milestone.remaining_budget, 10_000i128);  // 4000 + 6000 back from deallocation
-    
+    assert_eq!(milestone.remaining_budget, 10_000i128); // 4000 + 6000 back from deallocation
+
     // Now sponsor can recover via cancel_milestone (also allowed while paused)
     client.cancel_milestone(&95u64);
-    
+
     // Sponsor got their full 10_000 back
     assert_eq!(token_client.balance(&sponsor), 10_000i128);
 }
@@ -1144,7 +1110,7 @@ fn test_late_contributor_refund_correctness() {
     //
     // Scenario: A creates milestone with 100, then 90 is released to contributors.
     // B then contributes 100. On cancel, remaining = 110.
-    // 
+    //
     // BEFORE FIX (WRONG): Each gets (remaining * contribution / total_budget)
     //   A gets: 110 * 100 / 200 = 55
     //   B gets: 110 * 100 / 200 = 55
@@ -1156,7 +1122,7 @@ fn test_late_contributor_refund_correctness() {
     //   A gets: 10
     //   B gets: 100
     //   Result: Each sponsor gets back exactly their unspent remainder.
-    
+
     let env = Env::default();
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
@@ -1189,17 +1155,17 @@ fn test_late_contributor_refund_correctness() {
     client.contribute(&100u64, &sponsor_b, &100i128);
 
     let milestone = client.get_milestone(&100u64);
-    assert_eq!(milestone.total_budget, 200i128);  // 100 + 100
+    assert_eq!(milestone.total_budget, 200i128); // 100 + 100
     assert_eq!(milestone.remaining_budget, 110i128); // 10 + 100
     assert_eq!(milestone.contributor_count, 2);
 
     // Check contribution.remaining values
     let contrib_a = client.get_contribution(&100u64, &0);
     let contrib_b = client.get_contribution(&100u64, &1);
-    assert_eq!(contrib_a.amount, 100i128);      // A originally contributed 100
-    assert_eq!(contrib_a.remaining, 10i128);    // 90 was spent via FIFO
-    assert_eq!(contrib_b.amount, 100i128);      // B contributed 100
-    assert_eq!(contrib_b.remaining, 100i128);   // Nothing spent from B yet
+    assert_eq!(contrib_a.amount, 100i128); // A originally contributed 100
+    assert_eq!(contrib_a.remaining, 10i128); // 90 was spent via FIFO
+    assert_eq!(contrib_b.amount, 100i128); // B contributed 100
+    assert_eq!(contrib_b.remaining, 100i128); // Nothing spent from B yet
 
     // Cancel the milestone and verify correct refunds
     client.cancel_milestone(&100u64);
@@ -2553,7 +2519,11 @@ fn test_release_issue_with_treasury_as_recipient() {
 
     // Treasury as one of the recipients — fee transfer and recipient transfer
     // are separate calls; treasury must receive fee + share without double-counting.
-    let recipients = vec![&env, (alice.clone(), 5_000u32), (treasury.clone(), 5_000u32)];
+    let recipients = vec![
+        &env,
+        (alice.clone(), 5_000u32),
+        (treasury.clone(), 5_000u32),
+    ];
     client.release_issue(&2u64, &202u64, &recipients);
 
     let distributable = 950_0000000i128; // after 5% fee
@@ -2628,7 +2598,13 @@ fn test_get_allocation_returns_allocated_amount() {
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &5_000_000_000i128);
 
-    client.create_milestone(&800u64, &sponsor, &token_addr, &5_000_000_000i128, &1_000u64);
+    client.create_milestone(
+        &800u64,
+        &sponsor,
+        &token_addr,
+        &5_000_000_000i128,
+        &1_000u64,
+    );
     client.allocate(&800u64, &8001u64, &1_500_000_000i128);
 
     let amount = client.get_allocation(&800u64, &8001u64);
@@ -2672,14 +2648,14 @@ fn test_set_fee_bps_rejects_above_bps_denominator() {
     let treasury = Address::generate(&env);
     let contract_id = env.register(MilestonesContract, ());
     let client = MilestonesContractClient::new(&env, &contract_id);
-    
+
     // Start at MAX_FEE_BPS (1000 = 10%)
     client.initialize(&admin, &oracle, &treasury, &1000u32, &None, &None);
-    
+
     // Try to increase beyond the ceiling
     let err = client.try_set_fee_bps(&1500u32);
     assert_eq!(err, Err(Ok(Error::InvalidFee)));
-    
+
     // Also try 10001 (beyond BPS_DENOMINATOR)
     let err = client.try_set_fee_bps(&10_001u32);
     assert_eq!(err, Err(Ok(Error::InvalidFee)));
@@ -2749,7 +2725,13 @@ fn test_keep_alive_succeeds_on_existing_milestone() {
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &1_000_000_000i128);
 
-    client.create_milestone(&801u64, &sponsor, &token_addr, &1_000_000_000i128, &1_000u64);
+    client.create_milestone(
+        &801u64,
+        &sponsor,
+        &token_addr,
+        &1_000_000_000i128,
+        &1_000u64,
+    );
 
     let err = client.try_get_allocation(&801u64, &9999u64);
     assert_eq!(err, Err(Ok(Error::IssueNotAllocated)));
@@ -2760,7 +2742,7 @@ fn test_get_allocation_returns_milestone_not_found_for_unknown_milestone() {
     let env = Env::default();
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
-    
+
     let token_admin = Address::generate(&env);
     let (token_addr, asset_client, _) = create_token(&env, &token_admin);
     let sponsor = Address::generate(&env);
@@ -2793,7 +2775,13 @@ fn test_get_allocation_reflects_updated_amount_after_second_allocate() {
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &10_000_000_000i128);
 
-    client.create_milestone(&802u64, &sponsor, &token_addr, &10_000_000_000i128, &1_000u64);
+    client.create_milestone(
+        &802u64,
+        &sponsor,
+        &token_addr,
+        &10_000_000_000i128,
+        &1_000u64,
+    );
     client.allocate(&802u64, &8021u64, &2_000_000_000i128);
     assert_eq!(client.get_allocation(&802u64, &8021u64), 2_000_000_000i128);
 
@@ -2820,7 +2808,8 @@ fn test_create_milestone_rejects_deadline_in_past() {
     asset_client.mint(&sponsor, &10_000_000_000i128);
 
     // deadline == now: must be rejected
-    let err = client.try_create_milestone(&1u64, &sponsor, &token_addr, &10_000_000_000i128, &1_000u64);
+    let err =
+        client.try_create_milestone(&1u64, &sponsor, &token_addr, &10_000_000_000i128, &1_000u64);
     assert_eq!(err, Err(Ok(Error::DeadlineInPast)));
 
     // deadline strictly in the future: must succeed
@@ -2978,4 +2967,17 @@ fn test_allocate_rejects_at_and_after_deadline() {
         client.try_get_issue_status(&831u64, &2u64),
         Err(Ok(Error::IssueNotAllocated))
     );
+}
+
+// #1028: set_treasury must reject the contract's own address, the same way
+// initialize does, via mergefi_common::reject_self_address.
+#[test]
+fn test_set_treasury_rejects_contract_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, treasury, client) = setup(&env);
+
+    let err = client.try_set_treasury(&client.address);
+    assert_eq!(err, Err(Ok(Error::InvalidTreasury)));
+    assert_eq!(client.get_treasury(), treasury);
 }

@@ -274,7 +274,13 @@ mod tests {
 
         // Also rejected for a zero total — emptiness alone is invalid.
         assert!(matches!(
-            env.as_contract(&contract_id, || compute_split(&env, 0, 0, &recipients, &treasury)),
+            env.as_contract(&contract_id, || compute_split(
+                &env,
+                0,
+                0,
+                &recipients,
+                &treasury
+            )),
             Err(SplitError::EmptyRecipients)
         ));
     }
@@ -291,7 +297,10 @@ mod tests {
         let treasury = Address::generate(&env);
         let a = Address::generate(&env);
         let b = Address::generate(&env);
-        let recipients = SorobanVec::from_array(&env, [(a.clone(), 5_000u32), (b, 0u32), (a.clone(), 5_000u32)]);
+        let recipients = SorobanVec::from_array(
+            &env,
+            [(a.clone(), 5_000u32), (b, 0u32), (a.clone(), 5_000u32)],
+        );
 
         let result = env.as_contract(&contract_id, || {
             compute_split(&env, 1_000_000, 0, &recipients, &treasury)
@@ -310,7 +319,8 @@ mod tests {
         let contract_id = env.register(DummyContract, ());
         let treasury = Address::generate(&env);
         let recipient = Address::generate(&env);
-        let recipients = SorobanVec::from_array(&env, [(recipient.clone(), 5_000u32), (recipient, 5_000u32)]);
+        let recipients =
+            SorobanVec::from_array(&env, [(recipient.clone(), 5_000u32), (recipient, 5_000u32)]);
 
         let result = env.as_contract(&contract_id, || {
             compute_split(&env, 1_000_000, 0, &recipients, &treasury)
@@ -340,5 +350,28 @@ mod tests {
         assert_eq!(payouts.fee, 25_000);
         assert_eq!(payouts.shares.len(), 1);
         assert_eq!(payouts.shares.get(0).unwrap(), (recipient, 975_000));
+    }
+}
+
+// #1028: reject_self_address unit tests.
+mod reject_self_address_tests {
+    use crate::{reject_self_address, SelfAddressError};
+    use soroban_sdk::{contract, testutils::Address as _, Address, Env};
+
+    #[contract]
+    struct Dummy;
+
+    #[test]
+    fn rejects_own_address_and_accepts_others() {
+        let env = Env::default();
+        let id = env.register(Dummy, ());
+        let other = Address::generate(&env);
+        env.as_contract(&id, || {
+            assert_eq!(
+                reject_self_address(&env, &id),
+                Err(SelfAddressError::SelfAddress)
+            );
+            assert_eq!(reject_self_address(&env, &other), Ok(()));
+        });
     }
 }

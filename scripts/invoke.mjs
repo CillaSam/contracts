@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import {
   Keypair,
   TransactionBuilder,
-  Networks,
   BASE_FEE,
   Contract,
   Address,
@@ -12,10 +11,9 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { submitAndWait } from "./lib/submit.mjs";
+import { RPC_URL, NETWORK_PASSPHRASE } from "./lib/config.mjs";
 import { formatError } from "./error-codes.mjs";
 
-const RPC_URL = process.env.RPC_URL || "https://soroban-testnet.stellar.org";
-const NETWORK_PASSPHRASE = process.env.NETWORK_PASSPHRASE || Networks.TESTNET;
 const server = new rpc.Server(RPC_URL);
 
 export function parseArg(raw) {

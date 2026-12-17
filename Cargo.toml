@@ -5,6 +5,16 @@ members = [
     "contracts/escrow",
     "contracts/milestones",
     "contracts/maintenance-pool",
+    "contracts/test-utils",
+]
+# `cargo build` with no `-p`/`--workspace` (e.g. the wasm32v1-none CI job)
+# only builds these. `mergefi-test-utils` is a std + testutils dev-only
+# crate and cannot target wasm32v1-none, so it is deliberately excluded.
+default-members = [
+    "contracts/common",
+    "contracts/escrow",
+    "contracts/milestones",
+    "contracts/maintenance-pool",
 ]
 
 [workspace.package]

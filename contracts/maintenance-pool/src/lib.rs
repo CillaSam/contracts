@@ -232,9 +232,8 @@ mod contract {
             if fee_bps as i128 > BPS_DENOMINATOR {
                 return Err(Error::InvalidFee);
             }
-            if treasury == env.current_contract_address() {
-                return Err(Error::InvalidTreasury);
-            }
+            mergefi_common::reject_self_address(&env, &treasury)
+                .map_err(|_| Error::InvalidTreasury)?;
             env.storage().instance().set(&DataKey::Admin, &admin);
             env.storage().instance().set(&DataKey::Oracle, &oracle);
             env.storage().instance().set(&DataKey::Treasury, &treasury);
@@ -513,17 +512,18 @@ mod contract {
                 mergefi_common::get_fee_bps::<DataKey>(&env).ok_or(Error::NotInitialized)?;
             let treasury: Address =
                 mergefi_common::require_treasury::<DataKey>(&env).ok_or(Error::NotInitialized)?;
-            let payouts = mergefi_common::compute_split(&env, amount, fee_bps, &recipients, &treasury)
-                .map_err(|e| match e {
-                    mergefi_common::SplitError::EmptyRecipients
-                    | mergefi_common::SplitError::ZeroWeight
-                    | mergefi_common::SplitError::DuplicateRecipient
-                    | mergefi_common::SplitError::WeightMismatch
-                    | mergefi_common::SplitError::InvalidSplit => Error::InvalidSplit,
-                    mergefi_common::SplitError::SelfPayout => Error::SelfPayout,
-                    mergefi_common::SplitError::TooManyRecipients => Error::TooManyRecipients,
-                    mergefi_common::SplitError::Overflow => Error::ArithmeticOverflow,
-                })?;
+            let payouts =
+                mergefi_common::compute_split(&env, amount, fee_bps, &recipients, &treasury)
+                    .map_err(|e| match e {
+                        mergefi_common::SplitError::EmptyRecipients
+                        | mergefi_common::SplitError::ZeroWeight
+                        | mergefi_common::SplitError::DuplicateRecipient
+                        | mergefi_common::SplitError::WeightMismatch
+                        | mergefi_common::SplitError::InvalidSplit => Error::InvalidSplit,
+                        mergefi_common::SplitError::SelfPayout => Error::SelfPayout,
+                        mergefi_common::SplitError::TooManyRecipients => Error::TooManyRecipients,
+                        mergefi_common::SplitError::Overflow => Error::ArithmeticOverflow,
+                    })?;
 
             let token_client = token::Client::new(&env, &pool.token);
             let contract_address = env.current_contract_address();
@@ -793,9 +793,8 @@ mod contract {
             // Sweeping surplus back to the contract itself is a no-op at best and
             // an accounting error at worst; reject it the same way initialize
             // rejects treasury == contract (issue #329).
-            if recipient == env.current_contract_address() {
-                return Err(Error::InvalidTreasury);
-            }
+            mergefi_common::reject_self_address(&env, &recipient)
+                .map_err(|_| Error::InvalidTreasury)?;
 
             // Verify the token matches the pool's token to avoid sweeping from
             // wrong pools or accidental token address mistakes.
@@ -865,13 +864,13 @@ mod contract {
             env.deployer()
                 .update_current_contract_wasm(new_wasm_hash.clone());
             extend_instance_ttl(&env);
-            
+
             let current_version = env
                 .storage()
                 .instance()
                 .get::<_, u32>(&DataKey::Version)
                 .unwrap_or(0);
-            
+
             ContractUpgraded {
                 admin,
                 wasm_hash: new_wasm_hash,
@@ -900,7 +899,7 @@ mod contract {
                 extend_instance_ttl(&env);
                 return Ok(());
             }
-            
+
             // Reject from_version = 0: a contract with Admin but no Version key
             // would appear to be v0, and calling migrate(0) would write Version = 2
             // without performing any actual storage migration, leaving the contract
@@ -908,7 +907,7 @@ mod contract {
             if from_version == 0 {
                 return Err(Error::InvalidVersion);
             }
-            
+
             if current_version != from_version || from_version >= CONTRACT_VERSION {
                 return Err(Error::InvalidVersion);
             }
@@ -1076,6 +1075,8 @@ mod contract {
             require_admin(&env)?.require_auth();
             let old_treasury =
                 mergefi_common::require_treasury::<DataKey>(&env).ok_or(Error::NotInitialized)?;
+            mergefi_common::reject_self_address(&env, &new_treasury)
+                .map_err(|_| Error::InvalidTreasury)?;
             env.storage()
                 .instance()
                 .set(&DataKey::Treasury, &new_treasury);
@@ -1139,14 +1140,10 @@ mod contract {
                     if bps as i128 > BPS_DENOMINATOR {
                         return Err(Error::InvalidFee);
                     }
-                    env.storage()
-                        .instance()
-                        .set(&DataKey::WithdrawCapBps, &bps);
+                    env.storage().instance().set(&DataKey::WithdrawCapBps, &bps);
                 }
                 None => {
-                    env.storage()
-                        .instance()
-                        .remove(&DataKey::WithdrawCapBps);
+                    env.storage().instance().remove(&DataKey::WithdrawCapBps);
                 }
             }
             extend_instance_ttl(&env);
@@ -1156,14 +1153,31 @@ mod contract {
         /// Returns the current per-call withdraw cap in basis points, or `None`
         /// if no cap is configured.
         pub fn get_withdraw_cap(env: Env) -> Option<u32> {
-            env.storage()
-                .instance()
-                .get(&DataKey::WithdrawCapBps)
+            env.storage().instance().get(&DataKey::WithdrawCapBps)
         }
     }
 } // mod contract
 
-pub use contract::*;
+// Explicit re-exports (#1027): the crate root exposes only the contract type
+// and the client/args helpers `#[contractimpl]` generates for it. Event
+// structs are an indexer concern, so they live under `events` rather than
+// being glob-exported alongside the contract API.
+pub use contract::{
+    MaintenancePoolContract, MaintenancePoolContractArgs, MaintenancePoolContractClient,
+};
+
+/// Event types published by the maintenance-pool contract.
+///
+/// These mirror the on-chain event schema and are intended for indexers and
+/// off-chain consumers that decode contract events; they are not needed to
+/// call the contract.
+pub mod events {
+    pub use crate::contract::{
+        AdminChanged, AdminRecovered, ContractInitialized, ContractPaused, ContractUnpaused,
+        ContractUpgraded, DepositReclaimed, FeeBpsChanged, OracleChanged, PoolCreated,
+        PoolDeposited, PoolKeptAlive, PoolPaidTo, PoolSwept, PoolWithdrawn, TreasuryChanged,
+    };
+}
 
 fn require_admin(env: &Env) -> Result<Address, Error> {
     mergefi_common::require_admin::<DataKey>(env).ok_or(Error::NotInitialized)
