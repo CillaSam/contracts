@@ -30,6 +30,7 @@ pub struct Deposit {
 
 #[contracttype]
 #[derive(Clone)]
+#[derive(mergefi_common::MergefiKeys)]
 pub enum DataKey {
     Admin,
     Oracle,
@@ -43,28 +44,4 @@ pub enum DataKey {
     /// Per-call withdraw cap in basis points of pool balance (#815). When set,
     /// a single `withdraw` call cannot exceed `balance * cap_bps / 10_000`.
     WithdrawCapBps,
-}
-
-impl mergefi_common::AdminKey for DataKey {
-    fn admin_key() -> Self {
-        DataKey::Admin
-    }
-}
-
-impl mergefi_common::OracleKey for DataKey {
-    fn oracle_key() -> Self {
-        DataKey::Oracle
-    }
-}
-
-impl mergefi_common::TreasuryKey for DataKey {
-    fn treasury_key() -> Self {
-        DataKey::Treasury
-    }
-}
-
-impl mergefi_common::FeeBpsKey for DataKey {
-    fn fee_bps_key() -> Self {
-        DataKey::FeeBps
-    }
 }

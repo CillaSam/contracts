@@ -203,7 +203,6 @@ mod contract {
     #[contract]
     pub struct EscrowContract;
 
-    #[warn(missing_docs)]
     #[contractimpl]
     impl EscrowContract {
         /// One-time setup. `admin` is the high-trust admin address for infrastructure

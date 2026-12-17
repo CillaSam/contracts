@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 soroban-sdk = { workspace = true }
+mergefi-common-macros = { path = "../common-macros" }
 
 [dev-dependencies]
 proptest = { workspace = true }

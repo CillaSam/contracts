@@ -10,13 +10,15 @@
 #![warn(missing_docs)]
 
 mod error;
+mod events;
 mod types;
 
 #[cfg(test)]
 mod test;
 
 use error::Error;
-use soroban_sdk::{contract, contractevent, contractimpl, token, Address, BytesN, Env, Vec};
+use events::*;
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 use types::{DataKey, Deposit, MaintenancePool};
 
 use mergefi_common::{extend_instance_ttl, BPS_DENOMINATOR};
@@ -49,163 +51,9 @@ const CONTRACT_VERSION: u32 = 2;
 mod contract {
     use super::*;
 
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ContractInitialized {
-        #[topic]
-        pub admin: Address,
-        #[topic]
-        pub oracle: Address,
-        pub treasury: Address,
-        pub fee_bps: u32,
-        pub recovery: Option<Address>,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolCreated {
-        #[topic]
-        pub pool_id: u64,
-        #[topic]
-        pub sponsor: Address,
-        pub token: Address,
-        pub created_at: u64,
-        pub creator: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolDeposited {
-        #[topic]
-        pub pool_id: u64,
-        #[topic]
-        pub sponsor: Address,
-        pub token: Address,
-        pub amount: i128,
-        pub balance: i128,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolWithdrawn {
-        #[topic]
-        pub pool_id: u64,
-        pub amount: i128,
-        pub fee: i128,
-        pub treasury: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolPaidTo {
-        #[topic]
-        pub pool_id: u64,
-        #[topic]
-        pub recipient: Address,
-        pub amount: i128,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct DepositReclaimed {
-        #[topic]
-        pub pool_id: u64,
-        #[topic]
-        pub sponsor: Address,
-        pub deposit_index: u32,
-        pub amount: i128,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolSwept {
-        #[topic]
-        pub pool_id: u64,
-        #[topic]
-        pub recipient: Address,
-        pub token: Address,
-        pub amount: i128,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct PoolKeptAlive {
-        #[topic]
-        pub pool_id: u64,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ContractPaused {
-        #[topic]
-        pub admin: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ContractUnpaused {
-        #[topic]
-        pub admin: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct AdminChanged {
-        #[topic]
-        pub old_admin: Address,
-        #[topic]
-        pub new_admin: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct AdminRecovered {
-        #[topic]
-        pub recovery: Address,
-        #[topic]
-        pub new_admin: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct OracleChanged {
-        #[topic]
-        pub old_oracle: Address,
-        #[topic]
-        pub new_oracle: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct TreasuryChanged {
-        #[topic]
-        pub old_treasury: Address,
-        #[topic]
-        pub new_treasury: Address,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct FeeBpsChanged {
-        #[topic]
-        pub admin: Address,
-        pub old_fee_bps: u32,
-        pub new_fee_bps: u32,
-    }
-
-    #[contractevent]
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ContractUpgraded {
-        #[topic]
-        pub admin: Address,
-        pub wasm_hash: BytesN<32>,
-        pub version: u32,
-    }
-
     #[contract]
     pub struct MaintenancePoolContract;
 
-    #[warn(missing_docs)]
     #[contractimpl]
     impl MaintenancePoolContract {
         /// One-time setup. Requires `admin`'s own authorization, so nobody can
@@ -620,12 +468,7 @@ mod contract {
             }
 
             let now = env.ledger().timestamp();
-            // A deposit is activity too: using its timestamp prevents a new or
-            // recently topped-up pool from becoming reclaimable immediately.
-            let last_activity = pool
-                .last_withdraw_at
-                .max(pool.created_at)
-                .max(deposit.timestamp);
+            let last_activity = last_pool_activity(&pool, &deposit);
             if now < last_activity.saturating_add(INACTIVITY_WINDOW) {
                 return Err(Error::InactivityWindowNotElapsed);
             }
@@ -1164,6 +1007,32 @@ mod contract {
 } // mod contract
 
 pub use contract::*;
+
+/// Computes the most recent activity timestamp for a pool, considering all
+/// activity signals that should reset the inactivity window for deposit reclaim.
+///
+/// Returns the latest of:
+/// - `pool.last_withdraw_at`: The most recent `withdraw` call. This is the
+///   primary activity signal — an actively managed pool that regularly pays
+///   out maintenance rewards should never become reclaimable.
+/// - `pool.created_at`: The pool creation timestamp. This prevents a brand-new
+///   pool with no withdrawals yet from immediately becoming reclaimable.
+/// - `deposit.timestamp`: The timestamp of the specific deposit being evaluated
+///   for reclaim. This prevents a new or recently topped-up deposit from
+///   becoming immediately reclaimable even if the pool itself has been inactive
+///   for longer than the window. A sponsor who just added funds shouldn't be
+///   able to reclaim them before the inactivity window elapses from *that
+///   deposit's* timestamp.
+///
+/// This policy ensures the inactivity window is measured from the most recent
+/// meaningful interaction with the pool, whether that's a withdrawal (normal
+/// operation), pool creation (pool lifecycle), or the deposit itself (sponsor
+/// lifecycle).
+fn last_pool_activity(pool: &MaintenancePool, deposit: &Deposit) -> u64 {
+    pool.last_withdraw_at
+        .max(pool.created_at)
+        .max(deposit.timestamp)
+}
 
 fn require_admin(env: &Env) -> Result<Address, Error> {
     mergefi_common::require_admin::<DataKey>(env).ok_or(Error::NotInitialized)
