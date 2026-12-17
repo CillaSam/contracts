@@ -59,6 +59,7 @@ pub enum IssueStatus {
 
 #[contracttype]
 #[derive(Clone)]
+#[derive(mergefi_common::MergefiKeys)]
 pub enum DataKey {
     Admin,
     Oracle,
@@ -71,28 +72,4 @@ pub enum DataKey {
     Milestone(u64),
     IssueStatus(u64, u64),  // (milestone_id, issue_id)
     Contribution(u64, u32), // (milestone_id, contribution_index)
-}
-
-impl mergefi_common::AdminKey for DataKey {
-    fn admin_key() -> Self {
-        DataKey::Admin
-    }
-}
-
-impl mergefi_common::OracleKey for DataKey {
-    fn oracle_key() -> Self {
-        DataKey::Oracle
-    }
-}
-
-impl mergefi_common::TreasuryKey for DataKey {
-    fn treasury_key() -> Self {
-        DataKey::Treasury
-    }
-}
-
-impl mergefi_common::FeeBpsKey for DataKey {
-    fn fee_bps_key() -> Self {
-        DataKey::FeeBps
-    }
 }

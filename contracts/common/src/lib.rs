@@ -9,6 +9,9 @@
 
 use soroban_sdk::{token, Address, Env, IntoVal, Val};
 
+// Re-export the derive macro
+pub use mergefi_common_macros::MergefiKeys;
+
 mod split;
 pub use split::{compute_split, sort_remainders_desc, Payouts, SplitError};
 

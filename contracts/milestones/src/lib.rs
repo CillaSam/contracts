@@ -221,7 +221,6 @@ mod contract {
     #[contract]
     pub struct MilestonesContract;
 
-    #[warn(missing_docs)]
     #[contractimpl]
     impl MilestonesContract {
         /// One-time setup. Requires `admin`'s own authorization, so nobody can
