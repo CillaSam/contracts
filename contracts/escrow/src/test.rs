@@ -4,71 +4,20 @@ extern crate std;
 
 use super::*;
 use mergefi_common::MAX_SPONSORS_LIMIT;
+use mergefi_test_utils::{
+    assert_event, assert_host_auth_error, create_token, native_wasm_hash, Actors,
+};
 use soroban_sdk::{
-    testutils::{storage::Persistent as _, Address as _, Events as _, Ledger},
-    token, vec, Address, Env, Event,
+    testutils::{storage::Persistent as _, Address as _, Ledger},
+    token, vec, Address, Env,
 };
 
-/// Hash of the empty Wasm module that Soroban's test host associates with
-/// contracts registered through their Rust function set. Reusing it lets the
-/// upgrade tests call `update_current_contract_wasm` without a compiled Wasm
-/// artifact, while subsequent calls continue to dispatch to the Rust mocks.
-fn existing_wasm_hash(env: &Env) -> BytesN<32> {
-    BytesN::from_array(
-        env,
-        &[
-            0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
-            0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
-            0x78, 0x52, 0xb8, 0x55,
-        ],
-    )
-}
-
-/// Runs `f` and asserts it panics with the host's `Auth/InvalidAction` error.
-/// The typed `try_*` client methods collapse host errors into
-/// `InvokeError::Abort`, so catching the panic is the only way to assert the
-/// specific authorization error code.
-fn assert_host_auth_error(f: impl FnOnce()) {
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .expect_err("expected the call to fail authorization");
-    let message = if let Some(s) = err.downcast_ref::<&str>() {
-        *s
-    } else if let Some(s) = err.downcast_ref::<std::string::String>() {
-        s.as_str()
-    } else {
-        panic!("authorization panic payload was not a string");
-    };
-    assert!(
-        message.contains("Error(Auth, InvalidAction)"),
-        "expected host auth error, got: {message}"
-    );
-}
-
-fn assert_event<T: Event>(env: &Env, contract_id: &Address, event: T) {
-    assert!(env
-        .events()
-        .all()
-        .events()
-        .contains(&event.to_xdr(env, contract_id)));
-}
-
-fn create_token<'a>(
-    env: &Env,
-    admin: &Address,
-) -> (Address, token::StellarAssetClient<'a>, token::Client<'a>) {
-    let sac = env.register_stellar_asset_contract_v2(admin.clone());
-    let address = sac.address();
-    (
-        address.clone(),
-        token::StellarAssetClient::new(env, &address),
-        token::Client::new(env, &address),
-    )
-}
-
 fn setup(env: &Env) -> (Address, Address, Address, EscrowContractClient<'_>) {
-    let admin = Address::generate(env);
-    let oracle = Address::generate(env);
-    let treasury = Address::generate(env);
+    let Actors {
+        admin,
+        oracle,
+        treasury,
+    } = Actors::generate(env);
     let contract_id = env.register(EscrowContract, ());
     let client = EscrowContractClient::new(env, &contract_id);
     client.initialize(&admin, &oracle, &treasury, &500u32, &None, &None); // 5% fee
@@ -130,7 +79,7 @@ fn test_initialize_accepts_fee_bps_at_boundary_10000() {
     // Attempting to initialize with 10000 (100%) should fail
     let result = client.try_initialize(&admin, &oracle, &treasury, &10_000u32, &None, &None);
     assert_eq!(result, Err(Ok(Error::InvalidFee)));
-    
+
     // But MAX_FEE_BPS (1000 = 10%) should work
     client.initialize(&admin, &oracle, &treasury, &1000u32, &None, &None);
     assert_eq!(client.get_fee_bps(), 1000u32);
@@ -380,7 +329,7 @@ fn test_administrative_actions_emit_events() {
 
     // `upgrade` no longer emits `ContractUpgraded`; it is covered by the
     // dedicated upgrade tests below.
-    let wasm_hash = existing_wasm_hash(&env);
+    let wasm_hash = native_wasm_hash(&env);
     client.upgrade(&wasm_hash);
 }
 
@@ -748,7 +697,8 @@ fn test_adversarial_ordering_resistance() {
     malicious_order.push_back((attacker.clone(), 3333u32));
 
     let payouts_malicious = env.as_contract(&contract_id, || {
-        mergefi_common::compute_split(&env, total_amount, 0u32, &malicious_order, &treasury).unwrap()
+        mergefi_common::compute_split(&env, total_amount, 0u32, &malicious_order, &treasury)
+            .unwrap()
     });
 
     // 5. Extract the attacker's share in both scenarios
@@ -2937,17 +2887,14 @@ fn test_set_fee_bps_rejects_value_above_bps_denominator() {
     assert_eq!(client.get_fee_bps(), 1000u32);
 
     // But cannot go higher - even in a valid 500-bps step
-    assert_eq!(
-        client.try_set_fee_bps(&1500u32),
-        Err(Ok(Error::InvalidFee))
-    );
-    
+    assert_eq!(client.try_set_fee_bps(&1500u32), Err(Ok(Error::InvalidFee)));
+
     // And certainly not to the old "legal" maximum of 10000
     assert_eq!(
         client.try_set_fee_bps(&10_000u32),
         Err(Ok(Error::InvalidFee))
     );
-    
+
     // Or beyond
     assert_eq!(
         client.try_set_fee_bps(&10_001u32),
@@ -2957,7 +2904,7 @@ fn test_set_fee_bps_rejects_value_above_bps_denominator() {
         client.try_set_fee_bps(&10_500u32),
         Err(Ok(Error::InvalidFee))
     );
-    
+
     // Fee remains at the ceiling
     assert_eq!(client.get_fee_bps(), 1000u32);
 }
@@ -3309,7 +3256,7 @@ fn test_upgrade_requires_explicit_idempotent_migration() {
     env.as_contract(&client.address, || {
         env.storage().instance().set(&DataKey::Version, &1u32);
     });
-    let wasm_hash = existing_wasm_hash(&env);
+    let wasm_hash = native_wasm_hash(&env);
     client.upgrade(&wasm_hash);
     assert_eq!(client.get_version(), 1u32);
 
@@ -3358,7 +3305,7 @@ fn test_upgrade_preserves_existing_escrows() {
         &None,
     );
 
-    let wasm_hash = existing_wasm_hash(&env);
+    let wasm_hash = native_wasm_hash(&env);
     client.upgrade(&wasm_hash);
 
     // Escrow data must survive the upgrade intact.
@@ -3439,15 +3386,15 @@ fn test_fund_rejects_deadline_not_in_the_future() {
     asset_client.mint(&sponsor, &10_000i128);
 
     env.ledger().set_timestamp(1000);
-    
+
     // Try to fund with deadline in the past
     let result = client.try_fund(&1u64, &sponsor, &token_addr, &10_000i128, &500u64, &None);
     assert_eq!(result, Err(Ok(Error::InvalidDeadline)));
-    
+
     // Try to fund with deadline at current time (not in the future)
     let result = client.try_fund(&2u64, &sponsor, &token_addr, &10_000i128, &1000u64, &None);
     assert_eq!(result, Err(Ok(Error::InvalidDeadline)));
-    
+
     // But deadline in the future should work
     client.fund(&3u64, &sponsor, &token_addr, &10_000i128, &2000u64, &None);
 }
@@ -3463,7 +3410,14 @@ fn test_get_contribution_rejects_index_beyond_contributor_count() {
     let sponsor = Address::generate(&env);
     asset_client.mint(&sponsor, &10_000i128);
 
-    client.fund(&321u64, &sponsor, &token_addr, &10_000i128, &1_000u64, &None);
+    client.fund(
+        &321u64,
+        &sponsor,
+        &token_addr,
+        &10_000i128,
+        &1_000u64,
+        &None,
+    );
     assert!(client.try_get_contribution(&321u64, &0u32).is_ok());
     assert_eq!(
         client.try_get_contribution(&321u64, &1u32),
@@ -3479,4 +3433,17 @@ fn test_get_contribution_rejects_index_beyond_contributor_count() {
     assert!(client
         .try_fund(&330u64, &sponsor, &token_addr, &1_000i128, &101u64, &None)
         .is_ok());
+}
+
+// #1028: set_treasury must reject the contract's own address, the same way
+// initialize does, via mergefi_common::reject_self_address.
+#[test]
+fn test_set_treasury_rejects_contract_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_, _admin, treasury, client) = setup(&env);
+
+    let err = client.try_set_treasury(&client.address);
+    assert_eq!(err, Err(Ok(Error::InvalidTreasury)));
+    assert_eq!(client.get_treasury(), treasury);
 }

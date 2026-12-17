@@ -1015,6 +1015,7 @@ name = "mergefi-escrow"
 version = "0.1.0"
 dependencies = [
  "mergefi-common",
+ "mergefi-test-utils",
  "soroban-sdk",
 ]
 
@@ -1023,6 +1024,7 @@ name = "mergefi-maintenance-pool"
 version = "0.1.0"
 dependencies = [
  "mergefi-common",
+ "mergefi-test-utils",
  "soroban-sdk",
 ]
 
@@ -1031,6 +1033,14 @@ name = "mergefi-milestones"
 version = "0.1.0"
 dependencies = [
  "mergefi-common",
+ "mergefi-test-utils",
+ "soroban-sdk",
+]
+
+[[package]]
+name = "mergefi-test-utils"
+version = "0.1.0"
+dependencies = [
  "soroban-sdk",
 ]
 

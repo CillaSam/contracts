@@ -241,9 +241,8 @@ mod contract {
             if fee_bps as i128 > BPS_DENOMINATOR {
                 return Err(Error::InvalidFee);
             }
-            if treasury == env.current_contract_address() {
-                return Err(Error::InvalidTreasury);
-            }
+            mergefi_common::reject_self_address(&env, &treasury)
+                .map_err(|_| Error::InvalidTreasury)?;
             let max_sponsors = max_sponsors.unwrap_or(MAX_SPONSORS);
             if max_sponsors > MAX_SPONSORS_LIMIT {
                 return Err(Error::InvalidMaxSponsors);
@@ -551,17 +550,18 @@ mod contract {
                 mergefi_common::get_fee_bps::<DataKey>(&env).ok_or(Error::NotInitialized)?;
             let treasury: Address =
                 mergefi_common::require_treasury::<DataKey>(&env).ok_or(Error::NotInitialized)?;
-            let payouts = mergefi_common::compute_split(&env, escrow.amount, fee_bps, &recipients, &treasury)
-                .map_err(|e| match e {
-                    mergefi_common::SplitError::EmptyRecipients
-                    | mergefi_common::SplitError::ZeroWeight
-                    | mergefi_common::SplitError::DuplicateRecipient
-                    | mergefi_common::SplitError::WeightMismatch
-                    | mergefi_common::SplitError::InvalidSplit => Error::InvalidSplit,
-                    mergefi_common::SplitError::SelfPayout => Error::SelfPayout,
-                    mergefi_common::SplitError::TooManyRecipients => Error::TooManyRecipients,
-                    mergefi_common::SplitError::Overflow => Error::ArithmeticOverflow,
-                })?;
+            let payouts =
+                mergefi_common::compute_split(&env, escrow.amount, fee_bps, &recipients, &treasury)
+                    .map_err(|e| match e {
+                        mergefi_common::SplitError::EmptyRecipients
+                        | mergefi_common::SplitError::ZeroWeight
+                        | mergefi_common::SplitError::DuplicateRecipient
+                        | mergefi_common::SplitError::WeightMismatch
+                        | mergefi_common::SplitError::InvalidSplit => Error::InvalidSplit,
+                        mergefi_common::SplitError::SelfPayout => Error::SelfPayout,
+                        mergefi_common::SplitError::TooManyRecipients => Error::TooManyRecipients,
+                        mergefi_common::SplitError::Overflow => Error::ArithmeticOverflow,
+                    })?;
             let token_client = token::Client::new(&env, &escrow.token);
             let contract_address = env.current_contract_address();
 
@@ -983,15 +983,16 @@ mod contract {
             let admin = require_admin(&env)?;
             admin.require_auth();
 
-            env.deployer().update_current_contract_wasm(new_wasm_hash.clone());
+            env.deployer()
+                .update_current_contract_wasm(new_wasm_hash.clone());
             extend_instance_ttl(&env);
-            
+
             let current_version = env
                 .storage()
                 .instance()
                 .get::<_, u32>(&DataKey::Version)
                 .unwrap_or(0);
-            
+
             ContractUpgraded {
                 admin,
                 wasm_hash: new_wasm_hash,
@@ -1020,7 +1021,7 @@ mod contract {
                 extend_instance_ttl(&env);
                 return Ok(());
             }
-            
+
             // Reject from_version = 0: a contract with Admin but no Version key
             // would appear to be v0, and calling migrate(0) would write Version = 2
             // without performing any actual storage migration, leaving the contract
@@ -1028,7 +1029,7 @@ mod contract {
             if from_version == 0 {
                 return Err(Error::InvalidVersion);
             }
-            
+
             if current_version != from_version || from_version >= CONTRACT_VERSION {
                 return Err(Error::InvalidVersion);
             }
@@ -1073,6 +1074,8 @@ mod contract {
             admin.require_auth();
             let old_treasury =
                 mergefi_common::require_treasury::<DataKey>(&env).ok_or(Error::NotInitialized)?;
+            mergefi_common::reject_self_address(&env, &new_treasury)
+                .map_err(|_| Error::InvalidTreasury)?;
             env.storage()
                 .instance()
                 .set(&DataKey::Treasury, &new_treasury);

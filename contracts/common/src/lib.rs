@@ -132,6 +132,27 @@ pub fn validate_fee_change(old_fee: u32, new_fee: u32) -> Result<(), FeeChangeEr
     Ok(())
 }
 
+/// Error from [`reject_self_address`]. Like [`FeeChangeError`] it is
+/// deliberately generic — map it to the contract's own `Error` variant, e.g.
+/// `reject_self_address(&env, &treasury).map_err(|_| Error::InvalidTreasury)?`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfAddressError {
+    /// The address equals the calling contract's own address.
+    SelfAddress,
+}
+
+/// Rejects `addr` if it is the current contract's own address (#1028).
+///
+/// Routing funds (treasury fees, sweeps, …) back to the contract itself is
+/// at best a no-op and at worst corrupts its accounting, so every
+/// treasury/recipient input must go through this check.
+pub fn reject_self_address(env: &Env, addr: &Address) -> Result<(), SelfAddressError> {
+    if *addr == env.current_contract_address() {
+        return Err(SelfAddressError::SelfAddress);
+    }
+    Ok(())
+}
+
 /// Flat `extend_to` target for persistent storage: ~500 000 ledgers ≈ 29 days
 /// at Stellar's approximate 5-second ledger-close time.  Used by both
 /// `extend_ttl` (the fixed bump) and `extend_ttl_for_target` (the deadline-
@@ -150,7 +171,9 @@ pub fn extend_ttl<K>(env: &Env, key: &K)
 where
     K: IntoVal<Env, Val>,
 {
-    env.storage().persistent().extend_ttl(key, 100_000, PERSISTENT_TTL_EXTEND_TO);
+    env.storage()
+        .persistent()
+        .extend_ttl(key, 100_000, PERSISTENT_TTL_EXTEND_TO);
     env.storage()
         .persistent()
         .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
@@ -268,7 +291,9 @@ where
 
     // Baseline mirrors extend_ttl's own extend_to via the shared constant —
     // never do worse than the flat bump every other call site still gets (#826).
-    let extend_to = ledgers_until_target.max(PERSISTENT_TTL_EXTEND_TO as u64).min(max_extend_to);
+    let extend_to = ledgers_until_target
+        .max(PERSISTENT_TTL_EXTEND_TO as u64)
+        .min(max_extend_to);
     let extend_to = u32::try_from(extend_to).unwrap_or(u32::MAX);
 
     // threshold == extend_to: "ensure at least extend_to ledgers remain,"
