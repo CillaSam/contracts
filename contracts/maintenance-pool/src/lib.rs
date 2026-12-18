@@ -232,6 +232,18 @@ mod contract {
                 return Err(Error::TooManyDeposits);
             }
 
+            // `measure_transfer_delta` snapshots this *contract's total* balance
+            // of `token` before and after the transfer, not a balance scoped to
+            // `pool_id` — the contract has no such per-pool token balance to
+            // read, since all pools sharing a token draw from the same
+            // underlying account. This is safe from a concurrent-deposit
+            // interleaving a different pool's transfer into this delta only
+            // because Soroban executes one contract invocation to completion
+            // before starting the next against the same contract instance
+            // (issue #960): there is no concurrent/interleaved execution
+            // *within* a single contract's storage to race against here, so
+            // the before/after balance reads below always bracket exactly this
+            // call's own transfer.
             let token_client = token::Client::new(&env, &token);
             let actual_received = mergefi_common::measure_transfer_delta(
                 &env,
