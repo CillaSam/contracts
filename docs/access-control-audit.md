@@ -99,6 +99,20 @@ signature requirement on any particular address.
 | `recover_admin` | Recovery-only (initialize-time) | n/a | `recovery.require_auth()` + `new_admin.require_auth()` | Match (new function) |
 | `get_fee_bps` | Permissionless (view) | n/a | none | Match (new function) |
 | `get_oracle` | Permissionless (view) | n/a | none | Match (new function) |
+| `create_pool` | Creator-only, no admin/oracle gate (intentional — see note below) | n/a | `creator.require_auth()` | Match (new function) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(&env)?.require_auth()` | Match (new function) |
+
+**Note on `create_pool`**: unlike the other admin-gated setters,
+`create_pool` deliberately requires only the caller's own `require_auth()`
+and no admin/oracle check. A pool is just an empty accounting record keyed
+by an off-chain-assigned `pool_id`; anyone creating one only commits
+themselves (as `creator`, recorded in the `PoolCreated` event) to a record
+that holds no funds until a `deposit` follows. Gating pool creation behind
+admin/oracle would add no safety and would block permissionless onboarding
+of new repos/orgs.
+| `create_pool` | Creator-only | n/a | `creator.require_auth()` | Match (new function, #812) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(...).require_auth()` | Match (new function, #815) |
+| `get_withdraw_cap` | Permissionless (view) | n/a | none | Match (new function, #815) |
 
 ## Findings
 

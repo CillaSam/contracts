@@ -219,6 +219,45 @@ fn test_get_admin_treasury_fee_bps_before_initialize() {
     assert_eq!(client.try_get_fee_bps(), Err(Ok(Error::NotInitialized)));
 }
 
+// ── Issue #964: create_pool must reject a duplicate pool_id ──────────────────
+
+#[test]
+fn test_create_pool_rejects_duplicate_pool_id() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let creator = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+
+    client.create_pool(&950u64, &creator, &token_addr);
+
+    // A second create_pool call with the same pool_id must be rejected.
+    let err = client.try_create_pool(&950u64, &creator, &token_addr);
+    assert_eq!(err, Err(Ok(Error::PoolAlreadyExists)));
+}
+
+// ── Issue #978: get_pool_created_at must match the pool's creation time ──────
+
+#[test]
+fn test_get_pool_created_at_matches_creation_time() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    env.ledger().set_timestamp(12_345);
+
+    let creator = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+
+    client.create_pool(&951u64, &creator, &token_addr);
+
+    assert_eq!(client.get_pool_created_at(&951u64), 12_345);
+    assert_eq!(client.get_pool(&951u64).created_at, 12_345);
+}
+
 #[test]
 fn test_get_pool_and_withdraw_reject_nonexistent_pool() {
     let env = Env::default();
@@ -1817,6 +1856,10 @@ fn test_set_treasury_rejects_contract_address() {
 
 #[test]
 fn test_migrate_idempotent_when_already_at_current_version() {
+// ── #965: deposit into a pool that was never created ─────────────────────────
+
+#[test]
+fn test_deposit_rejects_pool_not_created() {
     let env = Env::default();
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
@@ -1856,4 +1899,112 @@ fn test_set_fee_bps_round_trip_respects_step_limit() {
     assert_eq!(client.get_fee_bps(), 500u32);
     client.set_fee_bps(&600u32);
     assert_eq!(client.get_fee_bps(), 600u32);
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000i128);
+
+    // No create_pool call was made for this pool_id.
+    let err = client.try_deposit(&9001u64, &sponsor, &token_addr, &1_000i128);
+    assert_eq!(err, Err(Ok(Error::PoolNotFound)));
+}
+
+// ── #967: set_withdraw_cap setting and clearing the cap ──────────────────────
+
+#[test]
+fn test_set_withdraw_cap_sets_and_clears() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    assert_eq!(client.get_withdraw_cap(), None);
+
+    client.set_withdraw_cap(&Some(2_500u32));
+    assert_eq!(client.get_withdraw_cap(), Some(2_500u32));
+
+    client.set_withdraw_cap(&None);
+    assert_eq!(client.get_withdraw_cap(), None);
+}
+
+#[test]
+fn test_set_withdraw_cap_rejects_above_denominator() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let err = client.try_set_withdraw_cap(&Some(10_001u32));
+    assert_eq!(err, Err(Ok(Error::InvalidFee)));
+    assert_eq!(client.get_withdraw_cap(), None);
+}
+
+#[test]
+fn test_set_withdraw_cap_requires_admin_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    env.set_auths(&[]);
+    let result = client.try_set_withdraw_cap(&Some(1_000u32));
+    assert!(result.is_err());
+}
+
+// ── #966: withdraw respecting a configured WithdrawCapBps ────────────────────
+
+#[test]
+fn test_withdraw_respects_withdraw_cap() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_000i128);
+
+    client.create_pool(&966u64, &sponsor, &token_addr);
+    client.deposit(&966u64, &sponsor, &token_addr, &1_000_000i128);
+
+    // 50% per-call cap.
+    client.set_withdraw_cap(&Some(5_000u32));
+
+    let recipient = Address::generate(&env);
+    let recipients = vec![&env, (recipient.clone(), 10_000u32)];
+
+    // Within the cap (50% of 1_000_000 = 500_000 max).
+    client.withdraw(&966u64, &recipients, &400_000i128);
+    assert_eq!(client.get_pool(&966u64).balance, 600_000i128);
+
+    // Exceeds the cap, recomputed against the now-smaller balance
+    // (50% of the remaining 600_000 = 300_000 max).
+    let err = client.try_withdraw(&966u64, &recipients, &350_000i128);
+    assert_eq!(err, Err(Ok(Error::WithdrawCapExceeded)));
+
+    // Removing the cap allows a withdrawal that would have exceeded it.
+    client.set_withdraw_cap(&None);
+    client.withdraw(&966u64, &recipients, &500_000i128);
+    assert_eq!(client.get_pool(&966u64).balance, 100_000i128);
+}
+
+#[test]
+fn test_withdraw_cap_amount_rounds_to_zero_for_small_balance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1i128);
+
+    client.create_pool(&967u64, &sponsor, &token_addr);
+    client.deposit(&967u64, &sponsor, &token_addr, &1i128);
+
+    // 1 bps of a balance of 1 integer-divides down to a cap_amount of 0, so
+    // any positive withdrawal is rejected.
+    client.set_withdraw_cap(&Some(1u32));
+
+    let recipient = Address::generate(&env);
+    let recipients = vec![&env, (recipient, 10_000u32)];
+    let err = client.try_withdraw(&967u64, &recipients, &1i128);
+    assert_eq!(err, Err(Ok(Error::WithdrawCapExceeded)));
 }
