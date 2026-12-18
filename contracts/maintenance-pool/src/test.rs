@@ -1236,6 +1236,23 @@ fn test_set_oracle_requires_admin_auth() {
     assert!(result.is_err());
 }
 
+/// #962: the outgoing oracle's own authorization is required too, mirroring
+/// the two-party requirement `set_admin` already applies to admin rotation,
+/// so a compromised admin alone cannot silently swap the oracle.
+#[test]
+fn test_set_oracle_requires_old_oracle_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let old_oracle = client.get_oracle();
+    let new_oracle = Address::generate(&env);
+    client.set_oracle(&new_oracle);
+
+    let auths = env.auths();
+    assert!(auths.iter().any(|(addr, _)| *addr == old_oracle));
+}
+
 #[test]
 fn test_set_oracle_rotates_oracle_used_by_withdraw() {
     let env = Env::default();
