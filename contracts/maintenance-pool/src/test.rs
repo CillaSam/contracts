@@ -1812,3 +1812,55 @@ fn test_set_treasury_rejects_contract_address() {
     assert_eq!(err, Err(Ok(Error::InvalidTreasury)));
     assert_eq!(client.get_treasury(), treasury);
 }
+
+// #964: create_pool must reject a second call with a pool_id that already exists.
+#[test]
+fn test_create_pool_rejects_duplicate_pool_id() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&1u64, &creator, &token_addr);
+
+    let err = client.try_create_pool(&1u64, &creator, &token_addr);
+    assert_eq!(err, Err(Ok(Error::PoolAlreadyExists)));
+}
+
+// #978: get_pool_created_at must return the timestamp the pool was created at.
+#[test]
+fn test_get_pool_created_at_matches_creation_timestamp() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    env.ledger().set_timestamp(12_345u64);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&1u64, &creator, &token_addr);
+
+    assert_eq!(client.get_pool_created_at(&1u64), 12_345u64);
+}
+
+// #975: migrate must reject from_version = 0 with InvalidVersion rather than
+// silently reporting CONTRACT_VERSION without performing an actual migration.
+#[test]
+fn test_migrate_rejects_from_version_zero() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    // Force a non-idempotent state so the from_version check is reached
+    // instead of the early "already at CONTRACT_VERSION" return.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(&DataKey::Version, &1u32);
+    });
+
+    assert_eq!(client.try_migrate(&0u32), Err(Ok(Error::InvalidVersion)));
+}
