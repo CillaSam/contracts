@@ -111,6 +111,20 @@ creatable by any sponsor who wants to fund maintenance work for a given
 The admin/oracle roles govern *fund movement* (`withdraw`, `sweep`,
 `set_withdraw_cap`) and contract-level configuration, not who may open a new
 pool.
+| `create_pool` | Creator-only, no admin/oracle gate (intentional — see note below) | n/a | `creator.require_auth()` | Match (new function) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(&env)?.require_auth()` | Match (new function) |
+
+**Note on `create_pool`**: unlike the other admin-gated setters,
+`create_pool` deliberately requires only the caller's own `require_auth()`
+and no admin/oracle check. A pool is just an empty accounting record keyed
+by an off-chain-assigned `pool_id`; anyone creating one only commits
+themselves (as `creator`, recorded in the `PoolCreated` event) to a record
+that holds no funds until a `deposit` follows. Gating pool creation behind
+admin/oracle would add no safety and would block permissionless onboarding
+of new repos/orgs.
+| `create_pool` | Creator-only | n/a | `creator.require_auth()` | Match (new function, #812) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(...).require_auth()` | Match (new function, #815) |
+| `get_withdraw_cap` | Permissionless (view) | n/a | none | Match (new function, #815) |
 
 ## Findings
 
