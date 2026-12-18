@@ -1869,6 +1869,9 @@ fn test_set_treasury_rejects_contract_address() {
     assert_eq!(client.get_treasury(), treasury);
 }
 
+// #964: create_pool must reject a second call with a pool_id that already exists.
+#[test]
+fn test_create_pool_rejects_duplicate_pool_id() {
 // ── Regression: issue #971 ────────────────────────────────────────────────────
 
 /// #971: when only one non-zero deposit remains in a pool, `reclaim_deposit`
@@ -1977,6 +1980,18 @@ fn test_set_withdraw_cap_sets_and_clears() {
     let (_admin, _treasury, client) = setup(&env);
 
     let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&1u64, &creator, &token_addr);
+
+    let err = client.try_create_pool(&1u64, &creator, &token_addr);
+    assert_eq!(err, Err(Ok(Error::PoolAlreadyExists)));
+}
+
+// #978: get_pool_created_at must return the timestamp the pool was created at.
+#[test]
+fn test_get_pool_created_at_matches_creation_timestamp() {
     let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
     let sponsor_a = Address::generate(&env);
     let sponsor_b = Address::generate(&env);
@@ -2055,6 +2070,21 @@ fn test_withdraw_respects_withdraw_cap() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    env.ledger().set_timestamp(12_345u64);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, _asset_client, _token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+
+    client.create_pool(&1u64, &creator, &token_addr);
+
+    assert_eq!(client.get_pool_created_at(&1u64), 12_345u64);
+}
+
+// #975: migrate must reject from_version = 0 with InvalidVersion rather than
+// silently reporting CONTRACT_VERSION without performing an actual migration.
+#[test]
+fn test_migrate_rejects_from_version_zero() {
     let token_addr = env.register(MockFeeOnTransferToken, ());
     let token_client = MockFeeOnTransferTokenClient::new(&env, &token_addr);
 
@@ -2108,6 +2138,13 @@ fn test_withdraw_cap_amount_rounds_to_zero_for_small_balance() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    // Force a non-idempotent state so the from_version check is reached
+    // instead of the early "already at CONTRACT_VERSION" return.
+    env.as_contract(&client.address, || {
+        env.storage().instance().set(&DataKey::Version, &1u32);
+    });
+
+    assert_eq!(client.try_migrate(&0u32), Err(Ok(Error::InvalidVersion)));
     let token_admin = Address::generate(&env);
     let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
     let sponsor = Address::generate(&env);
