@@ -221,6 +221,30 @@ pub fn extend_instance_ttl(env: &Env) {
 /// (escrow.amount, milestone.remaining_budget) diverges from the contract's
 /// actual holdings.
 ///
+/// # When to use this
+///
+/// Wrap any *inbound* transfer that is user-initiated and whose amount then
+/// feeds into on-chain bookkeeping — e.g. `fund`/`contribute`/`deposit`
+/// pulling tokens from a sponsor. Outbound-only paths like `sweep` don't
+/// need it: `sweep` already reads the contract's token balance directly to
+/// compute the surplus it is sending out, so there is no caller-supplied
+/// inbound `amount` to reconcile against actual receipt in the first place.
+///
+/// # Edge cases
+///
+/// The returned delta is signed and callers must branch on it:
+/// - **Negative** (`balance_after < balance_before`): a deflationary /
+///   fee-on-transfer token took a cut from a transfer that should have
+///   landed in full. Callers map this to a dedicated error (e.g.
+///   `Error::DeflationaryTransfer`), not to "received 0".
+/// - **Zero**: either `amount` was `0` or the transfer otherwise moved
+///   nothing. Callers map this to their usual `Error::InvalidAmount`, kept
+///   distinct from the negative case above (previously both collapsed into
+///   the same saturated-at-0 result, issue #830).
+/// - **Positive but less than the requested `amount`**: the normal
+///   fee-on-transfer case; callers use the actual delta for bookkeeping
+///   instead of the requested `amount`.
+///
 /// # Example
 /// ```ignore
 /// let actual_received = measure_transfer_delta(
