@@ -21,6 +21,12 @@ pub enum Error {
     /// The deposit index is out of range (issue #42).
     DepositNotFound = 11,
     /// Contract is paused and this operation is not allowed (issue #14).
+    ///
+    /// Not every entrypoint is blocked by a pause: `reclaim_deposit`, `sweep`,
+    /// `keep_alive`, and every `get_*` view remain callable while paused (see
+    /// docs/pause-circuit-breaker-design.md principle 1, and the doc comments
+    /// on `reclaim_deposit`/`sweep` in `lib.rs`). Only `deposit` and
+    /// `withdraw` return this error (issue #961).
     ContractPaused = 12,
     /// The deposit count has reached its maximum limit (issue #45).
     DepositCountOverflow = 13,

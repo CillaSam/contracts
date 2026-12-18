@@ -1812,3 +1812,115 @@ fn test_set_treasury_rejects_contract_address() {
     assert_eq!(err, Err(Ok(Error::InvalidTreasury)));
     assert_eq!(client.get_treasury(), treasury);
 }
+
+// #968: no test previously exercised the explicit create_pool -> deposit ->
+// withdraw lifecycle (as opposed to the legacy implicit-pool-creation path
+// that a first `deposit` call still supports).
+#[test]
+fn test_create_pool_then_deposit_withdraw_lifecycle() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
+    let creator = Address::generate(&env);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_0000000i128);
+
+    client.create_pool(&900u64, &creator, &token_addr);
+    let pool = client.get_pool(&900u64);
+    assert_eq!(pool.balance, 0);
+    assert_eq!(pool.deposit_count, 0);
+    assert_eq!(pool.token, token_addr);
+
+    // A pool_id that already exists via create_pool cannot be created again.
+    let err = client.try_create_pool(&900u64, &creator, &token_addr);
+    assert_eq!(err, Err(Ok(Error::PoolAlreadyExists)));
+
+    client.deposit(&900u64, &sponsor, &token_addr, &1_000_0000000i128);
+    let pool = client.get_pool(&900u64);
+    assert_eq!(pool.balance, 1_000_0000000i128);
+    assert_eq!(pool.total_deposited, 1_000_0000000i128);
+    assert_eq!(pool.deposit_count, 1);
+
+    let maintainer = Address::generate(&env);
+    client.withdraw(
+        &900u64,
+        &vec![&env, (maintainer.clone(), 10_000u32)],
+        &200_0000000i128,
+    );
+
+    // 10% fee -> 20_0000000 to treasury, 180_0000000 to maintainer.
+    assert_eq!(token_client.balance(&maintainer), 180_0000000i128);
+    assert_eq!(token_client.balance(&treasury), 20_0000000i128);
+    let pool = client.get_pool(&900u64);
+    assert_eq!(pool.balance, 800_0000000i128);
+    assert_eq!(pool.total_withdrawn, 200_0000000i128);
+}
+
+// #969: no dedicated test previously covered `deposit` rejecting a token
+// mismatch on a pool created via the explicit `create_pool` entrypoint
+// (only the legacy implicit-creation path was covered, by
+// test_deposit_rejects_token_mismatch above).
+#[test]
+fn test_create_pool_then_deposit_rejects_token_mismatch() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, _t1) = create_token(&env, &token_admin);
+    let (other_token_addr, other_asset_client, _t2) = create_token(&env, &token_admin);
+
+    let creator = Address::generate(&env);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &100_0000000i128);
+    other_asset_client.mint(&sponsor, &100_0000000i128);
+
+    client.create_pool(&901u64, &creator, &token_addr);
+    client.deposit(&901u64, &sponsor, &token_addr, &50_0000000i128);
+
+    let err = client.try_deposit(&901u64, &sponsor, &other_token_addr, &50_0000000i128);
+    assert_eq!(err, Err(Ok(Error::TokenMismatch)));
+
+    let pool = client.get_pool(&901u64);
+    assert_eq!(pool.balance, 50_0000000i128);
+    assert_eq!(pool.deposit_count, 1);
+}
+
+// #959: `withdraw` must reject a recipient list that names the treasury
+// address, the same way it already rejects the contract's own address as a
+// recipient (see test_withdraw_rejects_contract_as_recipient_with_self_payout
+// above) — otherwise the treasury would receive both the protocol fee and a
+// recipient share. `mergefi_common::compute_split` already guards against
+// this (see contracts/common/src/split.rs), and this test pins that
+// behavior from the maintenance-pool entrypoint.
+#[test]
+fn test_withdraw_rejects_treasury_as_recipient() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, treasury, client) = setup(&env);
+
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
+    let sponsor = Address::generate(&env);
+    asset_client.mint(&sponsor, &1_000_0000000i128);
+    client.deposit(&902u64, &sponsor, &token_addr, &1_000_0000000i128);
+
+    let maintainer = Address::generate(&env);
+    let recipients = vec![
+        &env,
+        (treasury.clone(), 5_000u32),
+        (maintainer.clone(), 5_000u32),
+    ];
+    let err = client.try_withdraw(&902u64, &recipients, &200_0000000i128);
+    assert_eq!(err, Err(Ok(Error::SelfPayout)));
+
+    // Pool bookkeeping and token balances are untouched.
+    let pool = client.get_pool(&902u64);
+    assert_eq!(pool.balance, 1_000_0000000i128);
+    assert_eq!(pool.total_withdrawn, 0i128);
+    assert_eq!(token_client.balance(&maintainer), 0i128);
+    assert_eq!(token_client.balance(&treasury), 0i128);
+}
