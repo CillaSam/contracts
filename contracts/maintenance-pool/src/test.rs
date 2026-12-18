@@ -1852,6 +1852,10 @@ fn test_set_treasury_rejects_contract_address() {
     assert_eq!(client.get_treasury(), treasury);
 }
 
+// ── Regression #976: migrate is a no-op retry once already at CONTRACT_VERSION ─
+
+#[test]
+fn test_migrate_idempotent_when_already_at_current_version() {
 // ── #965: deposit into a pool that was never created ─────────────────────────
 
 #[test]
@@ -1860,6 +1864,41 @@ fn test_deposit_rejects_pool_not_created() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    // `initialize` already set Version to CONTRACT_VERSION.
+    assert_eq!(client.get_version(), CONTRACT_VERSION);
+
+    // Calling migrate with the current version must succeed silently
+    // (the retry-safe early-return path), leaving the version unchanged.
+    client.migrate(&CONTRACT_VERSION);
+    assert_eq!(client.get_version(), CONTRACT_VERSION);
+}
+
+// ── Regression #980: set_fee_bps round-trips through validate_fee_change's
+// per-step limit (MAX_FEE_CHANGE_BPS), reaching a target only via multiple
+// steps when a single step would exceed it ──────────────────────────────────
+
+#[test]
+fn test_set_fee_bps_round_trip_respects_step_limit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let contract_id = env.register(MaintenancePoolContract, ());
+    let client = MaintenancePoolContractClient::new(&env, &contract_id);
+    client.initialize(&admin, &oracle, &treasury, &0u32, &None);
+
+    // A single step of 600 bps exceeds MAX_FEE_CHANGE_BPS (500), even though
+    // the target itself is under the MAX_FEE_BPS ceiling (1000).
+    let err = client.try_set_fee_bps(&600u32);
+    assert_eq!(err, Err(Ok(Error::InvalidFee)));
+    assert_eq!(client.get_fee_bps(), 0u32);
+
+    // The same target is reachable in two steps, each within the limit.
+    client.set_fee_bps(&500u32);
+    assert_eq!(client.get_fee_bps(), 500u32);
+    client.set_fee_bps(&600u32);
+    assert_eq!(client.get_fee_bps(), 600u32);
     let token_admin = Address::generate(&env);
     let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
     let sponsor = Address::generate(&env);
