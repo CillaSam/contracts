@@ -110,6 +110,9 @@ themselves (as `creator`, recorded in the `PoolCreated` event) to a record
 that holds no funds until a `deposit` follows. Gating pool creation behind
 admin/oracle would add no safety and would block permissionless onboarding
 of new repos/orgs.
+| `create_pool` | Creator-only | n/a | `creator.require_auth()` | Match (new function, #812) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(...).require_auth()` | Match (new function, #815) |
+| `get_withdraw_cap` | Permissionless (view) | n/a | none | Match (new function, #815) |
 
 ## Findings
 
