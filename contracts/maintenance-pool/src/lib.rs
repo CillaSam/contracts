@@ -905,13 +905,17 @@ mod contract {
             Ok(())
         }
 
-        /// Admin-only: rotate the oracle address. Requires both current admin
-        /// and new oracle authorization.
+        /// Admin-only: rotate the oracle address. Requires current admin,
+        /// current oracle, and new oracle authorization (#962) — mirroring
+        /// the two-party requirement `set_admin` already applies, so a
+        /// compromised admin alone cannot silently swap the oracle to a
+        /// colluding address.
         pub fn set_oracle(env: Env, new_oracle: Address) -> Result<(), Error> {
             // Authorization first — matches escrow::set_oracle ordering (#799).
             require_admin(&env)?.require_auth();
             new_oracle.require_auth();
             let old_oracle = require_oracle(&env)?;
+            old_oracle.require_auth();
             env.storage().instance().set(&DataKey::Oracle, &new_oracle);
             extend_instance_ttl(&env);
             OracleChanged {

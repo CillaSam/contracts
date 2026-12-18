@@ -1275,6 +1275,23 @@ fn test_set_oracle_requires_admin_auth() {
     assert!(result.is_err());
 }
 
+/// #962: the outgoing oracle's own authorization is required too, mirroring
+/// the two-party requirement `set_admin` already applies to admin rotation,
+/// so a compromised admin alone cannot silently swap the oracle.
+#[test]
+fn test_set_oracle_requires_old_oracle_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (_admin, _treasury, client) = setup(&env);
+
+    let old_oracle = client.get_oracle();
+    let new_oracle = Address::generate(&env);
+    client.set_oracle(&new_oracle);
+
+    let auths = env.auths();
+    assert!(auths.iter().any(|(addr, _)| *addr == old_oracle));
+}
+
 #[test]
 fn test_set_oracle_rotates_oracle_used_by_withdraw() {
     let env = Env::default();
@@ -1852,6 +1869,16 @@ fn test_set_treasury_rejects_contract_address() {
     assert_eq!(client.get_treasury(), treasury);
 }
 
+// ── Regression: issue #971 ────────────────────────────────────────────────────
+
+/// #971: when only one non-zero deposit remains in a pool, `reclaim_deposit`
+/// takes the `is_sole_remaining` branch (lib.rs ~655-670) and pays out the
+/// entire pool balance rather than a rounded pro-rata share. Two sponsors
+/// deposit unequal amounts; the first reclaims, leaving the second as the
+/// sole remaining depositor, whose reclaim must receive the full remaining
+/// pool balance.
+#[test]
+fn test_reclaim_deposit_sole_remaining_sponsor_receives_full_pool_balance() {
 // ── Regression #976: migrate is a no-op retry once already at CONTRACT_VERSION ─
 
 #[test]
@@ -1864,6 +1891,38 @@ fn test_deposit_rejects_pool_not_created() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+    let sponsor_b = Address::generate(&env);
+    asset_client.mint(&sponsor_a, &60_0000000i128);
+    asset_client.mint(&sponsor_b, &40_0000000i128);
+
+    client.deposit(&971u64, &sponsor_a, &token_addr, &60_0000000i128);
+    client.deposit(&971u64, &sponsor_b, &token_addr, &40_0000000i128);
+
+    env.ledger().set_timestamp(INACTIVITY_WINDOW + 1);
+    client.reclaim_deposit(&971u64, &0u32, &sponsor_a);
+    assert_eq!(token_client.balance(&sponsor_a), 60_0000000i128);
+
+    // sponsor_b is now the sole remaining non-zero deposit; the entire
+    // remaining pool balance must go to them, not a pro-rata fraction of it.
+    let remaining_balance = client.get_pool(&971u64).balance;
+    assert_eq!(remaining_balance, 40_0000000i128);
+    client.reclaim_deposit(&971u64, &1u32, &sponsor_b);
+    assert_eq!(token_client.balance(&sponsor_b), remaining_balance);
+    assert_eq!(client.get_pool(&971u64).balance, 0);
+}
+
+// ── Regression: issue #970 ────────────────────────────────────────────────────
+
+/// #970: pro-rata reclaim math with more than one sponsor remaining. Three
+/// sponsors deposit different amounts, the oracle partially withdraws, and
+/// the first sponsor to reclaim (while the other two still hold non-zero
+/// deposits) must receive exactly `pool.balance * deposit.amount /
+/// total_unreclaimed`.
+#[test]
+fn test_reclaim_deposit_pro_rata_with_three_sponsors() {
     // `initialize` already set Version to CONTRACT_VERSION.
     assert_eq!(client.get_version(), CONTRACT_VERSION);
 
@@ -1917,6 +1976,46 @@ fn test_set_withdraw_cap_sets_and_clears() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    let token_admin = Address::generate(&env);
+    let (token_addr, asset_client, token_client) = create_token(&env, &token_admin);
+    let sponsor_a = Address::generate(&env);
+    let sponsor_b = Address::generate(&env);
+    let sponsor_c = Address::generate(&env);
+    asset_client.mint(&sponsor_a, &100_0000000i128);
+    asset_client.mint(&sponsor_b, &200_0000000i128);
+    asset_client.mint(&sponsor_c, &300_0000000i128);
+
+    client.deposit(&970u64, &sponsor_a, &token_addr, &100_0000000i128);
+    client.deposit(&970u64, &sponsor_b, &token_addr, &200_0000000i128);
+    client.deposit(&970u64, &sponsor_c, &token_addr, &300_0000000i128);
+
+    let maintainer = Address::generate(&env);
+    // total deposited = 600; withdraw 60 -> pool.balance = 540.
+    client.withdraw(
+        &970u64,
+        &vec![&env, (maintainer, 10_000u32)],
+        &60_0000000i128,
+    );
+    let pool_balance = client.get_pool(&970u64).balance;
+    assert_eq!(pool_balance, 540_0000000i128);
+
+    env.ledger().set_timestamp(INACTIVITY_WINDOW + 1);
+    // sponsor_a reclaims while b and c still hold non-zero deposits, so this
+    // takes the pro-rata branch: 540 * 100 / 600 = 90.
+    client.reclaim_deposit(&970u64, &0u32, &sponsor_a);
+    let expected = pool_balance * 100_0000000i128 / 600_0000000i128;
+    assert_eq!(expected, 90_0000000i128);
+    assert_eq!(token_client.balance(&sponsor_a), expected);
+    assert_eq!(client.get_pool(&970u64).balance, pool_balance - expected);
+}
+
+// ── Regression: issue #963 ────────────────────────────────────────────────────
+
+/// #963: a fee-on-transfer token must credit the actual amount received when
+/// a sponsor tops up an *existing* deposit (the `existing_index` accumulate
+/// branch in `deposit`), not just on a sponsor's first deposit into a pool.
+#[test]
+fn test_deposit_top_up_credits_actual_received_with_fee_on_transfer_token() {
     assert_eq!(client.get_withdraw_cap(), None);
 
     client.set_withdraw_cap(&Some(2_500u32));
@@ -1956,6 +2055,24 @@ fn test_withdraw_respects_withdraw_cap() {
     env.mock_all_auths();
     let (_admin, _treasury, client) = setup(&env);
 
+    let token_addr = env.register(MockFeeOnTransferToken, ());
+    let token_client = MockFeeOnTransferTokenClient::new(&env, &token_addr);
+
+    let sponsor = Address::generate(&env);
+    token_client.mint(&sponsor, &2_000i128);
+
+    // Default fee rate is 10%: first deposit of 1000 credits 900.
+    client.deposit(&963u64, &sponsor, &token_addr, &1_000i128);
+    // Second deposit (top-up) of 1000 also credits 900, not 1000, via the
+    // existing_index accumulate branch.
+    client.deposit(&963u64, &sponsor, &token_addr, &1_000i128);
+
+    let pool = client.get_pool(&963u64);
+    assert_eq!(pool.balance, 1_800i128);
+    assert_eq!(pool.total_deposited, 1_800i128);
+
+    let deposit = client.get_deposit(&963u64, &0u32);
+    assert_eq!(deposit.amount, 1_800i128);
     let token_admin = Address::generate(&env);
     let (token_addr, asset_client, _token_client) = create_token(&env, &token_admin);
     let sponsor = Address::generate(&env);
