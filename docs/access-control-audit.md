@@ -99,6 +99,9 @@ signature requirement on any particular address.
 | `recover_admin` | Recovery-only (initialize-time) | n/a | `recovery.require_auth()` + `new_admin.require_auth()` | Match (new function) |
 | `get_fee_bps` | Permissionless (view) | n/a | none | Match (new function) |
 | `get_oracle` | Permissionless (view) | n/a | none | Match (new function) |
+| `create_pool` | Creator-only | n/a | `creator.require_auth()` | Match (new function, #812) |
+| `set_withdraw_cap` | Admin-only | n/a | `require_admin(...).require_auth()` | Match (new function, #815) |
+| `get_withdraw_cap` | Permissionless (view) | n/a | none | Match (new function, #815) |
 
 ## Findings
 
